@@ -1,0 +1,148 @@
+id: pay-05-features
+name: 支付链路⑤-特性展示（生成变量/占位符/响应头/嵌套数组/异步细节）
+
+var:
+  traceId: "{{uuid}}"                      # 生成型：UUID v4（回显后用 <<uuid>> 验格式）
+  randomTag: "{{random_str:8}}"            # 生成型：随机字符串
+  today: "{{date}}"                        # 生成型：YYYY-MM-DD
+  stamp: "{{timestamp}}"                   # 生成型：Unix 秒（数字）
+  stampMs: "{{timestamp_ms}}"              # 生成型：Unix 毫秒（数字）
+  seqNo: "{{sequence}}"                    # 生成型：用例内递增序号（数字）
+  createdAt: "{{now:YYYY-MM-DD HH:mm:ss}}" # 生成型：自定义时间格式
+  createdIso: "{{now}}"                    # 生成型：ISO8601（默认格式）
+
+step:
+  - sync:                            # 连续同步步骤收成一组，item 1→2 顺序执行
+      # 请求头 + 块标量 JSON body + 提取响应头 + 断言占位符 + 日志 sequence/info
+      - name: 下单（展示请求头、块 JSON body、响应头提取、断言占位符）
+        request:
+          method: POST
+          path: /api/orders
+          header:
+            X-Feature-Tag: "{{randomTag}}"
+          body: |
+            {
+              "amount": 24680,
+              "channel": "alipay_legacy",
+              "traceId": "{{traceId}}"
+            }
+        var:
+          featureOrderId: $.body.orderId
+          contentType: $.header.content-type
+        assert:
+          response:
+            status: 200
+            header:
+              content-type: "{{contentType}}"     # 响应头断言：支持 {{var}}，按字符串精确比
+            body:
+              code: "<<any>>"                     # 只验存在，不管具体值
+              status: "<<in|CREATED,PAYING>>"     # 枚举之一
+              orderId: <<regex|^ORDER-\d{8}$>>  # 正则按标准写法直接写，不加引号
+              traceId: "<<uuid>>"                 # UUID v4 格式（验回显没丢）
+              amount: "<<int|1,100000>>"          # 数字整数 + 闭区间
+              retryCount: "<<num|0,10>>"          # 数字（含小数），这里实际是整数
+          log:
+            require: ["order created"]
+            sequence: ["order created", "channel=alipay_legacy"]  # 按序出现
+            info: ["channel="]                   # 只展示，不判定
+
+      # exec：把生成变量写进文件台账。数字变量直接写 JSON 数字，不加引号。
+      - name: exec 登记结构化台账（嵌套对象/数组/空集）
+        exec:
+          id: audit_file
+          run: 'set {"id": "FEATURE-001", "meta": {"tag": "{{randomTag}}", "day": "{{today}}", "created": "{{createdAt}}", "iso": "{{createdIso}}", "stamp": {{stamp}}, "stampMs": {{stampMs}}, "seq": {{seqNo}}}, "tags": ["alpha", "beta"], "extra": {}, "items": []}'
+
+  # assert：嵌套字段、数组下标、字面空集、时间/数字/非空占位符
+  - assert:
+      - name: 核对结构化台账
+        store:
+          - id: audit_file
+            query: "id=FEATURE-001"
+            assert:
+              meta.tag: "<<nonempty>>"
+              meta.day: "<<date>>"
+              meta.created: "<<datetime>>"
+              meta.iso: "<<iso>>"
+              meta.stamp: "<<num>>"
+              meta.stampMs: "<<num>>"
+              meta.seq: "<<int|1,10000>>"
+              tags[0]: alpha
+              tags[1]: beta
+              extra: {}                        # 字面空集：要求实际就是空对象
+              items: []                        # 字面空集：要求实际就是空数组
+
+  # async 细节：url 两种通配符 + 应答延迟 + 重试 FIFO + sticky + optional + allow_extra + 内层断言
+  - sync:
+      - name: 发起支付（触发下游调用）
+        request:
+          method: POST
+          path: /api/pay/pay
+          body:
+            orderId: "{{featureOrderId}}"
+        assert:
+          response:
+            status: 200
+            body:
+              code: "0"
+              status: PAYING
+
+  - async:
+      - name: 等下游（通配符/延迟应答/sticky/optional/allow_extra）
+        timeout_ms: 8000
+        assert:
+          - match:
+              method: POST
+              url: /legacy/*                     # 结尾 *：前缀通配
+              header:
+                X-Gateway: legacy-v2
+              body:
+                orderId: "{{featureOrderId}}"
+            mock_response:
+              status: 504                        # 模拟渠道超时，被测服务自己重试
+              body: { code: GATEWAY_TIMEOUT }
+              delay_ms: 50                       # 模拟下游慢应答
+            assert:                              # 内层断言：命中时刻读"步骤开始→命中"日志窗口
+              log:
+                require: ["gateway call#1"]
+          - match:
+              method: POST
+              url: /legacy/{action}              # {xxx}：单段通配
+              body:
+                orderId: "{{featureOrderId}}"
+            mock_response:
+              status: 200
+              body: { code: SUCCESS }
+            sticky: true                         # 末项粘住：命中后重复调用复用此应答
+          - match:
+              url: /legacy/notify                # 可选调用：不来也不阻塞等待
+            optional: true
+            allow_extra: true                    # 重复调用容忍（本次不会来，只展示写法；sticky 项上配它无效）
+            mock_response:
+              status: 200
+              body: { code: OK }
+        then:
+          - sync:
+              - name: 模拟渠道回调
+                request:
+                  method: POST
+                  path: /api/pay/callback
+                  body:
+                    orderId: "{{featureOrderId}}"
+                    result: SUCCESS
+                    tradeNo: "ALI-{{featureOrderId}}"
+                    traceId: "{{traceId}}"
+                assert:
+                  response:
+                    status: 200
+                    body:
+                      code: "0"
+
+  - assert:
+      - name: 等状态落地并核对最终态
+        delay_ms: 500
+        store:
+          - id: order_db
+            query: "SELECT status, retry_count FROM orders WHERE order_id='{{featureOrderId}}'"
+            assert:
+              status: SHIPPED
+              retry_count: 1

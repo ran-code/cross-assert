@@ -1,0 +1,124 @@
+id: pay-02-gateway
+name: 支付链路②-异步下游（渠道超时重试 + 回调推进）
+
+var:
+  orderId: "{{pay-01-basic.orderId}}"
+  traceId: "{{pay-01-basic.traceId}}"
+  amount: "{{pay-01-basic.amount}}"
+
+step:
+  # 前置 sync：发起支付——工具在执行它之前挂载下面 async 的 assert（早到调用接得住）
+  - sync:
+      - name: 发起支付
+        request:
+          method: POST
+          path: /api/pay/pay
+          body:
+            orderId: "{{orderId}}"
+        assert:
+          response:
+            status: 200
+            body:
+              code: "0"
+              status: PAYING
+
+  # async：等被测服务调渠道（legacy-v2 格式）。
+  # 第一次命中 → 应答 504（模拟渠道超时，被测服务自己重试）；
+  # 第二次命中（FIFO）→ 应答 200 成功。
+  - async:
+      - name: 等渠道调用（首次超时 + 重试成功）
+        timeout_ms: 8000
+        assert:
+          - match:
+              method: POST
+              url: /legacy/pay
+              header:
+                X-Gateway: legacy-v2
+              body:
+                orderId: "{{orderId}}"
+                format: legacy-v2
+                traceId: "{{traceId}}"
+                amount: "{{amount}}"
+            mock_response:
+              status: 504
+              body: { code: GATEWAY_TIMEOUT }
+            assert:                  # 内层断言：命中那一刻执行；窗口=本步骤开始→命中时刻，不推进共享 offset
+              log:
+                require: ["payment started"]   # 发起支付已落日志（写日志在派发下游调用之前）
+          - match:
+              method: POST
+              url: /legacy/pay
+              body:
+                orderId: "{{orderId}}"
+                format: legacy-v2
+            mock_response:
+              status: 200
+              body: { code: SUCCESS }
+        then:
+          # 渠道应答成功后，模拟第三方异步回调推进被测服务状态（PAYING → PAID）
+          - sync:
+              - name: 模拟渠道回调
+                request:
+                  method: POST
+                  path: /api/pay/callback
+                  body:
+                    orderId: "{{orderId}}"
+                    result: SUCCESS
+                    tradeNo: "ALI-{{orderId}}"
+                    traceId: "{{traceId}}"
+                assert:
+                  response:
+                    status: 200
+                    body:
+                      code: "0"
+
+  # 异步刚结束就查：回调已受理（PAID），但发货 goroutine 可能已推进到 SHIPPED——
+  # 两者都合法，用 <<in>> 表达，不赌时序；日志等 "order shipped" 出现再判（wait_ms 上限）
+  - sync:
+      - name: 查询支付结果（回调已受理）
+        request:
+          method: GET
+          path: /api/orders/{{orderId}}
+        assert:
+          response:
+            status: 200
+            body:
+              code: "0"
+              status: "<<in|PAID,SHIPPED>>"
+              retryCount: 1
+          log:
+            require: ["order shipped"]
+            wait_ms: 2000
+
+  # 等状态落地（异步写状态没有事件可等，凭经验估延时）后核对存储——
+  # delay_ms 的作用点在"读 DB/缓存前"，response 断言验的是收到的响应，等落地用 assert 步骤
+  - assert:
+      - name: 等待落地并核对存储最终态
+        delay_ms: 500
+        store:
+          - id: order_db
+            query: "SELECT status, retry_count FROM orders WHERE order_id='{{orderId}}'"
+            assert:
+              status: SHIPPED
+              retry_count: 1
+          - id: pay_cache
+            query: "GET pay:{{orderId}}:status"
+            assert: { result: PAID }   # demo 的 status key 停在最后一次状态推送（PAID），发货只写 result key
+          - id: pay_cache
+            query: "GET pay:{{orderId}}:result"
+            assert: { result: SUCCESS }
+        log:                           # 步骤级日志断言：读增量并推进共享 offset
+          forbid: ["ERROR", "fallback"]
+
+  # 全局收尾：上一步已等状态落地，接口此时必然已是最终态——response 断言确定性成立
+  - sync:
+      - name: 核对接口最终响应（全局收尾）
+        request:
+          method: GET
+          path: /api/orders/{{orderId}}
+        assert:
+          response:
+            status: 200
+            body:
+              code: "0"
+              status: SHIPPED

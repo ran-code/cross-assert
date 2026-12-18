@@ -1,0 +1,48 @@
+id: pay-04-audit
+name: 支付链路④-审批登记（自定义 file driver：文件存储读写验证）
+
+var:
+  amount: "{{random_int:1:100000}}"
+
+step:
+  - sync:                            # 前置 sync：连续同步步骤收成一组，item 1→2 顺序执行
+      # 下一张审批专用单（真实业务里：运营把订单登记进文件审批台账）
+      - name: 下单（审批登记专用）
+        request:
+          method: POST
+          path: /api/orders
+          body:
+            amount: "{{amount}}"
+            channel: alipay_legacy
+            traceId: TRACE-AUDIT-01
+        var:
+          auditOrderId: $.body.orderId
+        assert:
+          response:
+            status: 200
+            body:
+              code: "0"
+
+      # exec 写文件台账：模拟运营后台登记审批单（写完成即步骤完成，受影响 1 行）
+      - name: exec 登记审批单到文件台账
+        exec:
+          id: audit_file
+          run: 'set {"id": "{{auditOrderId}}", "stage": "manual-review", "amount": "{{amount}}"}'
+
+  - assert:                          # 连续核对步骤收成一组，item 1→2 顺序执行
+      # 写什么就验什么：store 结果应恰好一行 + 部分匹配
+      - name: 核对审批单已登记
+        store:
+          - id: audit_file
+            query: "id={{auditOrderId}}"
+            assert:
+              stage: manual-review
+
+      # 台账全量查询（reset 已清空，当前只有这一张单）——验 * 形态
+      - name: 核对台账全量（* 查询结果应恰好一行）
+        store:
+          - id: audit_file
+            query: "*"
+            assert:
+              id: "{{auditOrderId}}"
+              stage: manual-review

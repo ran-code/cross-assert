@@ -1,0 +1,65 @@
+# 项目自检（发布前必跑）：单测 + 六平台编译 + 官方示例全量 + README 示例实跑。
+# 与 ci/ 下的三份样例不同：那些是给用户接门禁用的，这份是保护本项目自己的文档和示例不变红。
+name: selfcheck
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  code:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...
+      - name: go.mod 已整理
+        run: test -z "$(go mod tidy -diff)"
+      - name: 版本注入
+        run: |
+          # 默认 dev；ldflags 注入应覆盖为实际 tag
+          go build -o /tmp/ca-version-dev .
+          test "$(/tmp/ca-version-dev version)" = "cross-assert dev"
+          go build -ldflags "-X github.com/ran-code/cross-assert/internal/version.Version=v9.9.9-test" -o /tmp/ca-version-set .
+          test "$(/tmp/ca-version-set -v)" = "cross-assert v9.9.9-test"
+          echo "版本默认值与注入均生效"
+      - name: 六平台交叉编译
+        run: |
+          mkdir -p /tmp/ca-xbuild
+          for pair in "darwin arm64" "darwin amd64" "linux amd64" "linux arm64" "windows amd64" "windows arm64"; do
+            os="${pair%% *}"; arch="${pair##* }"
+            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -o "/tmp/ca-xbuild/ca-$os-$arch" .
+            echo "OK $os/$arch"
+          done
+
+  examples:
+    runs-on: ubuntu-latest
+    env:
+      MYSQL_PASSWORD: 123456789
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      # run-demo.sh 会复用本机 MySQL/Redis；CI 上没有就自己用 Docker 起
+      - name: 官方示例 + README 示例实跑
+        run: ./scripts/run-demo.sh all
+      - name: 事故复现 tool 档（工具应拦住 route 参数不符）
+        run: |
+          ./scripts/repro-incident.sh tool
+          ./scripts/repro-incident.sh stop
+      - name: 归档报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selfcheck-reports
+          path: |
+            testproj/report/
+            .doc-examples/testproj/report/
+          if-no-files-found: warn

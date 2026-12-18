@@ -1,0 +1,11 @@
+# 事故复现专用根配置：只验响应 + 下游调用参数，不配日志源/存储源
+target:
+  base_url: http://127.0.0.1:8081
+  timeout_ms: 5000
+
+delay_ms: 0
+async_timeout_ms: 5000
+
+server:
+  listen_addr:
+    - 18081

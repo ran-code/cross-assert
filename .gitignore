@@ -1,0 +1,12 @@
+bin/
+*.log
+.DS_Store
+data/
+testproj/report/
+testproj/negtest/report/
+incident/report/
+.doc-examples/
+demo/bin/
+demo/log/
+.idea/
+dist/

@@ -1,0 +1,7 @@
+# 服务配置：pay-service（服务名 = 目录名）
+case:
+  - case/pay-01-basic.yaml
+  - case/pay-02-gateway.yaml
+  - case/pay-03-exec.yaml
+  - case/pay-04-audit.yaml
+  - case/pay-05-features.yaml

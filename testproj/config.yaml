@@ -1,0 +1,47 @@
+# 根配置：全局默认，所有服务共享
+target:
+  base_url: http://127.0.0.1:8080
+  timeout_ms: 5000
+
+delay_ms: 0
+async_timeout_ms: 5000
+driver_timeout_ms: 5000
+
+server:
+  listen_addr:
+    - 18080
+
+# 日志源（可选；用例验证日志才需要）——单一活跃文件，路径相对根目录
+log:
+  path: ../demo/log/pay-service.log
+
+# 存储源注册表（官方 driver 内置 mysql/redis；密码走环境变量，不落盘）
+store:
+  - id: order_db
+    type: mysql
+    config:
+      host: 127.0.0.1
+      port: 3306
+      user: root
+      password: ${MYSQL_PASSWORD}
+      database: pay_demo
+    reset:                  # 不配 reset 的 store 全量前不清理
+      run: "TRUNCATE orders"
+  - id: pay_cache
+    type: redis
+    config:
+      host: 127.0.0.1
+      port: 6379
+      database: 0
+    reset:
+      run: "DEL pay:*"      # 官方 redis driver：含通配符的 DEL 展开为 SCAN+DEL
+
+  # 自定义 driver 示例：文件存储（demo/file-driver，JSON 行文件）
+  # driver 命令行形态：路径相对根目录；config 字段原样透传，driver 按自己的协议使用
+  - id: audit_file
+    type: file
+    driver: ../demo/bin/file-driver
+    config:
+      path: ./data/audit.jsonl
+    reset:
+      run: "clear"          # 全量前清空台账

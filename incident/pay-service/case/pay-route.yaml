@@ -1,0 +1,60 @@
+id: pay-route
+name: 事故复现-核对下发路由字段应为空
+
+# 这条用例断言：被测服务发给支付服务的请求里，route 字段本该留空。
+# 正确版（PAY_DEMO_ENV 未设）发 route=""，断言通过。
+# 事故版（PAY_DEMO_ENV=beta/prod）发 route="primary"，工具在下游调用这一面
+# 当场报参数不符——这就是人工看页面发现不了、工具能抓到的那类缺陷。
+var:
+  traceId: "{{uuid}}"
+  amount: "{{random_int:1:100000}}"
+
+step:
+  # 下单：拿 orderId
+  - sync:
+      - name: 下单
+        request:
+          method: POST
+          path: /api/orders
+          body:
+            amount: "{{amount}}"
+            channel: alipay_legacy
+            traceId: "{{traceId}}"
+        var:
+          orderId: $.body.orderId
+        assert:
+          response:
+            status: 200
+            body:
+              code: "0"
+              status: CREATED
+
+  # 发起支付，工具在下游调用里核对 route 字段
+  - sync:
+      - name: 发起支付
+        request:
+          method: POST
+          path: /api/pay/pay
+          body:
+            orderId: "{{orderId}}"
+        assert:
+          response:
+            status: 200
+            body:
+              code: "0"
+              status: PAYING
+
+  - async:
+      - name: 核对下游请求（route 本该留空）
+        timeout_ms: 8000
+        assert:
+          - match:
+              method: POST
+              url: /legacy/pay
+              body:
+                orderId: "{{orderId}}"
+                format: legacy-v2
+                route: ""              # 期望空串；事故版填了 primary → 不符
+            mock_response:
+              status: 200
+              body: { code: SUCCESS }

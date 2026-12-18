@@ -1,0 +1,117 @@
+id: pay-01-basic
+name: 支付链路①-同步闭环验证（下单/查询/取消/错误路径）
+
+var:
+  traceId: "{{uuid}}"
+  amount: "{{random_int:1:100000}}"
+
+step:
+  - sync:                            # 连续同步步骤收成一组，item 1→9 顺序执行
+      - name: 下单（主单，供后续用例支付）
+        request:
+          method: POST
+          path: /api/orders
+          body:
+            amount: "{{amount}}"
+            channel: alipay_legacy
+            traceId: "{{traceId}}"
+        var:
+          orderId: $.body.orderId
+        assert:
+          response:
+            status: 200
+            body:
+              code: "0"
+              status: CREATED
+              orderId: <<regex|^ORDER-\d{8}$>>
+              traceId: "{{traceId}}"
+              amount: "{{amount}}"
+              retryCount: 0
+      - name: 查询刚下单的订单
+        request:
+          method: GET
+          path: /api/orders/{{orderId}}
+        assert:
+          response:
+            status: 200
+            body:
+              code: "0"
+              status: CREATED
+              orderId: "{{orderId}}"
+              traceId: "{{traceId}}"
+              retryCount: 0
+      - name: 查询不存在的订单（404）
+        request:
+          method: GET
+          path: /api/orders/ORDER-99999999
+        assert:
+          response:
+            status: 404
+            body:
+              code: NOT_FOUND
+      - name: 查询非法 ID（400）
+        request:
+          method: GET
+          path: /api/orders/bad-id
+        assert:
+          response:
+            status: 400
+            body:
+              code: BAD_ID
+      - name: 缺字段下单（400）
+        request:
+          method: POST
+          path: /api/orders
+          body:
+            amount: 100
+        assert:
+          response:
+            status: 400
+            body:
+              code: MISSING_FIELD
+
+      # 取消路径用副单，不碰主单
+      - name: 下副单（取消路径专用）
+        request:
+          method: POST
+          path: /api/orders
+          body:
+            amount: 100
+            channel: alipay_legacy
+            traceId: "{{traceId}}"
+        var:
+          orderId2: $.body.orderId
+      - name: 取消 CREATED 副单（200）
+        request:
+          method: POST
+          path: /api/orders/{{orderId2}}/cancel
+        assert:
+          response:
+            status: 200
+            body:
+              code: "0"
+      - name: 重复取消（409）
+        request:
+          method: POST
+          path: /api/orders/{{orderId2}}/cancel
+        assert:
+          response:
+            status: 409
+            body:
+              code: BAD_STATUS
+              status: CANCELLED
+      - name: 支付已取消副单（409）
+        request:
+          method: POST
+          path: /api/pay/pay
+          body:
+            orderId: "{{orderId2}}"
+        assert:
+          response:
+            status: 409
+            body:
+              code: BAD_STATUS
+              status: CANCELLED
+
+
+

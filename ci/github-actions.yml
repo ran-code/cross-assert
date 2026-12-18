@@ -1,0 +1,82 @@
+# GitHub Actions · cross-assert 回归门禁样例
+#
+# 放到仓库：.github/workflows/regression.yml
+# 需要改的只有标 【改成你的】 的三处；cross-assert 部分不用动。
+# 退出码：0 放行 / 非 0 拦住合并（工具对被测服务问题的判定见下）。
+
+name: core-service-regression
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+
+    services:
+      # 【改成你的】被测服务依赖的存储；不用就删掉这两段
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ${{ secrets.MYSQL_PASSWORD }}
+          MYSQL_DATABASE: pay_demo
+        ports:
+          - 3306:3306
+        # options 里不写密码：services.options 不能插值 secrets，而 mysqladmin ping 只要服务响应即成功
+        options: >-
+          --health-cmd="mysqladmin ping"
+          --health-interval=10s --health-timeout=5s --health-retries=10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s --health-timeout=5s --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      # 【改成你的】编译并启动被测服务 + 装 cross-assert。
+      # 关键：被测服务监听的地址要和根 config.yaml 的 target.base_url 一致。
+      - name: 启动被测服务
+        run: |
+          go build -o /tmp/service-under-test ./cmd/your-service
+          /tmp/service-under-test &
+          # 等被测服务就绪（换成你自己的健康检查）
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8080/health && break
+            sleep 1
+          done
+
+      # cross-assert 是独立发布的 CLI，不是本仓库的源码——从发布版本安装。
+      # 要锁定版本，把 @latest 改成具体 tag（如 @v0.1.0），避免上游更新影响你的构建。
+      - name: 安装 cross-assert
+        run: go install github.com/ran-code/cross-assert@latest
+
+      # 预校验：只查配置与用例，不连库不执行，失败快速返回（退出码 2）
+      - name: 预校验
+        run: "$(go env GOPATH)/bin/cross-assert" check pay-service --root testproj
+        env:
+          MYSQL_PASSWORD: ${{ secrets.MYSQL_PASSWORD }}
+
+      # 回归执行：退出码非 0 会让本 step 失败，从而拦住流水线
+      - name: 回归执行
+        run: "$(go env GOPATH)/bin/cross-assert" run pay-service --root testproj
+        env:
+          MYSQL_PASSWORD: ${{ secrets.MYSQL_PASSWORD }}
+
+      # 不管成功失败都归档报告——失败时的现场快照就在这里
+      - name: 归档报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-assert-report
+          path: testproj/report/
+          if-no-files-found: warn

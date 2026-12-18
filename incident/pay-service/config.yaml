@@ -1,0 +1,3 @@
+# 事故复现服务配置：只跑一条核对下发参数的用例
+case:
+  - case/pay-route.yaml

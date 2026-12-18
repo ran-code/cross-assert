@@ -1,0 +1,28 @@
+id: param-mismatch-01
+step:
+  - sync:
+      - name: 下单
+        request:
+          method: POST
+          path: /api/orders
+          body: { amount: 500, channel: alipay_legacy, traceId: "TRACE-NEG" }
+        var:
+          orderId: $.body.orderId
+      - name: 发起支付（触发下游调用）
+        request:
+          method: POST
+          path: /api/pay/pay
+          body: { orderId: "{{orderId}}" }
+  - async:
+      - name: 等渠道调用（期望故意写错 format）
+        timeout_ms: 8000
+        assert:
+          - match:
+              method: POST
+              url: /legacy/pay
+              body:
+                orderId: "{{orderId}}"
+                format: legacy-v3
+            mock_response:
+              status: 200
+              body: { code: SUCCESS }

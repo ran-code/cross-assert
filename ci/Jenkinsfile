@@ -1,0 +1,67 @@
+// Jenkins Pipeline · cross-assert 回归门禁样例
+//
+// 放到仓库根目录：Jenkinsfile
+// 需要改的只有标 【改成你的】 的三处；cross-assert 部分不用动。
+// 密码在 Jenkins 凭证里存一个 Secret text，ID 填 mysql-password。
+
+pipeline {
+    agent any
+
+    tools {
+        go 'go-1.24'   // 【改成你的】Jenkins 全局工具配置里的 Go 名称
+    }
+
+    environment {
+        // 被测服务地址要和根 config.yaml 的 target.base_url 一致
+        TARGET_BASE_URL = 'http://127.0.0.1:8080'
+    }
+
+    stages {
+        stage('启动被测服务') {
+            steps {
+                // 【改成你的】编译并启动被测服务，监听地址对齐 target.base_url
+                sh '''
+                    go build -o /tmp/service-under-test ./cmd/your-service
+                    /tmp/service-under-test &
+                    for i in $(seq 1 30); do
+                      curl -sf "$TARGET_BASE_URL/health" && break
+                      sleep 1
+                    done
+                '''
+            }
+        }
+
+        stage('安装 cross-assert') {
+            steps {
+                // cross-assert 是独立发布的 CLI，不是本仓库的源码——从发布版本安装。
+                // 要锁定版本，把 @latest 改成具体 tag（如 @v0.1.0）。
+                sh 'go install github.com/ran-code/cross-assert@latest'
+            }
+        }
+
+        stage('预校验') {
+            steps {
+                // 只查配置与用例，不连库不执行（退出码 2）
+                withCredentials([string(credentialsId: 'mysql-password', variable: 'MYSQL_PASSWORD')]) {
+                    sh '"$(go env GOPATH)/bin/cross-assert" check pay-service --root testproj'
+                }
+            }
+        }
+
+        stage('回归执行') {
+            steps {
+                // 退出码非 0 直接让 stage 失败
+                withCredentials([string(credentialsId: 'mysql-password', variable: 'MYSQL_PASSWORD')]) {
+                    sh '"$(go env GOPATH)/bin/cross-assert" run pay-service --root testproj'
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            // 失败也归档——失败现场快照在这里
+            archiveArtifacts artifacts: 'testproj/report/**', allowEmptyArchive: true
+        }
+    }
+}

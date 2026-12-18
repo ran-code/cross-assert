@@ -1,0 +1,33 @@
+id: timeout-01
+step:
+  - sync:
+      - name: 下单
+        request:
+          method: POST
+          path: /api/orders
+          body: { amount: 500, channel: alipay_legacy, traceId: "TRACE-NEG2" }
+        var:
+          orderId: $.body.orderId
+      - name: 发起支付
+        request:
+          method: POST
+          path: /api/pay/pay
+          body: { orderId: "{{orderId}}" }
+  # 期望一个永远不会来的 url：/legacy/refund —— 被测服务只会调 /legacy/pay
+  # /legacy/pay 是陌生调用：只记录不失败、返回通用应答
+  - async:
+      - name: 等退款调用（永不发生）
+        timeout_ms: 3000
+        assert:
+          - match:
+              method: POST
+              url: /legacy/refund
+            mock_response:
+              status: 200
+              body: { code: SUCCESS }
+        then:
+          - sync:
+              - name: 不应执行到这里
+                request:
+                  method: GET
+                  path: /health

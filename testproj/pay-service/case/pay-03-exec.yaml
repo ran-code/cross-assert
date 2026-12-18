@@ -1,0 +1,32 @@
+id: pay-03-exec
+name: 支付链路③-exec 触发（driver 写操作 + 存储校验）
+
+step:
+  - sync:                            # 连续同步步骤收成一组，item 1→2 顺序执行
+      # 下一张新单，供 exec 直接落库改状态（exec = 真实业务里另一个参与者会做的写入：
+      # 模拟运营后台/上游系统直接改库，不是替被测服务篡改内部状态）
+      - name: 下单（exec 触发专用）
+        request:
+          method: POST
+          path: /api/orders
+          body:
+            amount: 300
+            channel: alipay_legacy
+            traceId: TRACE-EXEC-01
+        var:
+          execOrderId: $.body.orderId
+
+      # exec 形态：driver 写操作触发。写完成即本步骤完成，无响应可提取。
+      # 受影响 0 行不算失败（行数进报告）；这里应 1 行。
+      - name: exec 模拟运营后台关单
+        exec:
+          id: order_db
+          run: "UPDATE orders SET status='CANCELLED' WHERE order_id='{{execOrderId}}'"
+
+  # 验写入结果：写什么就验什么——store 结果应恰好一行 + 部分匹配
+  - assert:
+      - name: 核对 exec 写入结果
+        store:
+          - id: order_db
+            query: "SELECT status FROM orders WHERE order_id='{{execOrderId}}'"
+            assert: { status: CANCELLED }

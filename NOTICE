@@ -1,0 +1,6 @@
+cross-assert - 核心服务回归测试工具
+Copyright 2026 cross-assert contributors
+
+本产品采用 Apache License 2.0 授权（见 LICENSE 文件）。
+
+开源范围：CLI 主体（check / run / 四源验证 / driver 机制）及其文档、示例、CI 样例。

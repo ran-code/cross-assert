@@ -1,0 +1,49 @@
+# GitLab CI · cross-assert 回归门禁样例
+#
+# 放到仓库根目录：.gitlab-ci.yml
+# 需要改的只有标 【改成你的】 的三处；cross-assert 部分不用动。
+# 密码在 GitLab 项目的 Settings > CI/CD > Variables 里配 MYSQL_PASSWORD（masked）。
+
+stages:
+  - regression
+
+regression:
+  stage: regression
+  image: golang:1.24
+
+  services:
+    # 【改成你的】被测服务依赖的存储；不用就删掉
+    - name: mysql:8.0
+      alias: mysql
+      variables:
+        MYSQL_ROOT_PASSWORD: "$MYSQL_PASSWORD"
+        MYSQL_DATABASE: pay_demo
+    - name: redis:7
+      alias: redis
+
+  variables:
+    # 被测服务地址要和根 config.yaml 的 target.base_url 一致
+    TARGET_BASE_URL: "http://127.0.0.1:8080"
+
+  before_script:
+    # 【改成你的】编译并启动被测服务。
+    # 关键：监听地址要和 target.base_url 一致；等服务就绪再往下走。
+    - go build -o /tmp/service-under-test ./cmd/your-service
+    - /tmp/service-under-test &
+    - for i in $(seq 1 30); do curl -sf "$TARGET_BASE_URL/health" && break; sleep 1; done
+    # cross-assert 是独立发布的 CLI，不是本仓库的源码——从发布版本安装。
+    # 要锁定版本，把 @latest 改成具体 tag（如 @v0.1.0）。
+    - go install github.com/ran-code/cross-assert@latest
+
+  script:
+    # 预校验：只查配置与用例，不连库不执行（退出码 2）
+    - "$(go env GOPATH)/bin/cross-assert" check pay-service --root testproj
+    # 回归执行：退出码非 0 直接让 job 失败
+    - "$(go env GOPATH)/bin/cross-assert" run pay-service --root testproj
+
+  artifacts:
+    # 失败也归档——失败现场快照在这里
+    when: always
+    paths:
+      - testproj/report/
+    expire_in: 1 week
