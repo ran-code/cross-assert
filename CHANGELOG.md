@@ -2,6 +2,13 @@
 
 本文件记录 cross-assert 的发布版本。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.1.1] - 2026-12-19
+
+### 修复
+
+- `go install github.com/ran-code/cross-assert@vX.Y.Z` 装出的二进制此前版本号显示 `dev`：现在从 Go 构建信息自动读取模块版本。三种来源的优先级不变——发布包 ldflags 注入最优先；本地源码构建（`go build`）仍显示 `dev`。
+- v0.1.0 说明：该版本发布后重打过 tag，模块代理缓存的 v0.1.0 内容与 tag 指向不一致（Go 模块代理对版本内容永久缓存）。装 `@v0.1.0` 若显示 `dev` 即为缓存旧内容，请升级到 v0.1.1。
+
 ## [v0.1.0] - 2026-12-19
 
 首个发布版本。CLI 主体、driver 机制、文档与示例、CI 样例均在本版本内。
